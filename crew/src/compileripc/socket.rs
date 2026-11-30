@@ -202,7 +202,7 @@ impl Receiver {
                             }
                         };
 
-                        let result = crate::compiler::interface::request_compile(input, runtime.clone(), if work_env.winkits_includes_path.is_empty() {Some(work_env)} else { None }, distor, output_callback).await;  
+                        let result = crate::compiler::interface::request_compile(input, runtime.clone(), if work_env.winkits_includes_path.is_empty() { None } else { Some(work_env) }, distor, output_callback).await;  
                         
                         if !stop_tx.is_closed() {
                             stop_tx.send(()).unwrap();
