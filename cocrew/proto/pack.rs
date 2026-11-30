@@ -33,7 +33,9 @@ pub struct CompileTrRequest {
 pub struct IntermediateResult {
     #[prost(string, tag = "1")]
     pub file: ::prost::alloc::string::String,
-    #[prost(bytes = "bytes", tag = "2")]
+    #[prost(uint64, tag = "2")]
+    pub length: u64,
+    #[prost(bytes = "bytes", tag = "3")]
     pub content: ::prost::bytes::Bytes,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -72,13 +74,15 @@ pub struct FileTrResponse {
     pub path: ::prost::alloc::string::String,
     #[prost(int64, tag = "2")]
     pub offset: i64,
-    #[prost(bytes = "bytes", tag = "3")]
+    #[prost(uint64, tag = "3")]
+    pub length: u64,
+    #[prost(bytes = "bytes", tag = "4")]
     pub content: ::prost::bytes::Bytes,
-    #[prost(bool, tag = "4")]
+    #[prost(bool, tag = "5")]
     pub last: bool,
-    #[prost(int32, tag = "5")]
+    #[prost(int32, tag = "6")]
     pub error_code: i32,
-    #[prost(string, tag = "6")]
+    #[prost(string, tag = "7")]
     pub error_message: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
