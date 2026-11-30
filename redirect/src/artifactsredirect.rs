@@ -47,7 +47,7 @@ pub struct Channel {
 }
 
 pub static REDIRECT_ARTIFACTS_CHANNEL: std::sync::LazyLock<Channel> = std::sync::LazyLock::new(|| {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Artifacts>(512);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Artifacts>(4096);
     let channel = Channel { tx, rx: std::sync::Mutex::new(Some(rx)) };
     return channel;
 });
@@ -87,10 +87,11 @@ fn redirect_artifacts_2_cocrew() {
                 log!(debug, "redirect success connect to artifacts named pipe");
                 
                 let mut chunks = std::collections::HashMap::<String, Artifacts>::new();
-                let mut batch_recv_chunks: Vec<Artifacts> = Vec::with_capacity(4);
+                
+                let mut batch_recv_chunks: Vec<Artifacts> = Vec::with_capacity(64);
                 loop {
                     batch_recv_chunks.clear();
-                    let cnum = rx.recv_many(&mut batch_recv_chunks, 4).await;
+                    let cnum = rx.recv_many(&mut batch_recv_chunks, 64).await;
                     
                     if cnum == 0 {
                         log!(debug, "loop receive artifacts end");
@@ -136,7 +137,7 @@ fn redirect_artifacts_2_cocrew() {
                                     chunk.content.reserve(artifacts.length as usize);
                                     chunk.content.extend_from_slice(&artifacts.content);
 
-                                    if chunk.length > 524288 /* 512 * 1024 */ {
+                                    if chunk.length > 1048576 /* 1024 * 1024 */ {
                                         //offset + clength + content + plen + path + projlen + project + continue
                                         let tsize = 8 + 8 + chunk.length as usize + 8 + chunk.path.len() + 8 + chunk.project.len() + 8;
                                         let mut buffer = Vec::with_capacity(8 + tsize);
@@ -160,7 +161,7 @@ fn redirect_artifacts_2_cocrew() {
 
                                         chunk.offset = chunk.offset + chunk.length as i64;
                                         chunk.length = 0;
-                                        chunk.content = Vec::new();
+                                        chunk.content.clear();
                                     }
                                     continue;
                                 }

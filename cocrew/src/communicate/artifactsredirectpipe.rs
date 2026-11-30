@@ -193,7 +193,7 @@ async fn handle(pipe: &mut tokio::net::windows::named_pipe::NamedPipeServer) -> 
                         arti.length += clength;
                         arti.content.extend_from_slice(&buffer[16..(16 + clength as usize)]);
 
-                        if arti.length > 2097152 /*2 * 1024 * 1024*/ || iscontinue.eq(&0) {
+                        if arti.length > 4194304 /*4 * 1024 * 1024*/ || iscontinue.eq(&0) {
                             let content = std::mem::take(&mut arti.content); //move ownership
                             let compiled_gen_result = generate_artifact(&path, arti.offset, bytes::Bytes::from(content), if iscontinue == 0 { true } else { false });
 
