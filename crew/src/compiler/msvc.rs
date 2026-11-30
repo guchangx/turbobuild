@@ -41,9 +41,6 @@ use std::io::BufRead;
 use windows_sys::Win32 as win;
 
 
-const PREPARE_WORKER_LIMIT: usize = 2;
-
-
 
 impl crate::compiler::interface::Compiler for MSVC {
     async fn request_compile(&self, compiler_input: CompilerInput) -> CompilerOutput {
@@ -609,7 +606,8 @@ impl MSVC {
     async fn handle_compile_by_filestream(&self, fileout: &mut FileOut, compiler_input: CompilerInput, addr: &str, compiler_commands: &Vec<std::ffi::OsString>) 
         -> CompilerOutput {
 
-        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), compiler_commands, &compiler_input.compiler_working_dir);
+        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), compiler_commands, 
+            &compiler_input.compiler_working_dir, &compiler_input.compiler_path);
 
         while let Some(line) = fileout.out.next() {
             log::debug!("precompile stdout: {:?}", line);
@@ -753,7 +751,8 @@ impl MSVC {
 
         let mut set = tokio::task::JoinSet::new();
         
-        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &input.compiler_commands, &input.compiler_working_dir);
+        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &input.compiler_commands, 
+            &input.compiler_working_dir, &input.compiler_path);
 
         let others = actions.compile_instruction;
         
@@ -789,7 +788,7 @@ impl MSVC {
             log::trace!("filter and sort include dir list: {:#?}", &roots);
 
             for dir in roots {
-                filesystem.add(&dir.into_os_string());
+                filesystem.add(&dir.into_os_string(), true);
             }
 
             sources.sort_by_key(|source| {
@@ -1155,7 +1154,8 @@ impl MSVC {
 
         let mut set = tokio::task::JoinSet::new();
         
-        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &input.compiler_commands, &input.compiler_working_dir);
+        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &input.compiler_commands, 
+            &input.compiler_working_dir, &input.compiler_path);
 
         let (mut sources, source_file_current_dir) = extract_sources_and_include_dirs(&actions);
 
@@ -1176,7 +1176,13 @@ impl MSVC {
             let roots = filesystem.roots(source_file_current_dir.clone());
 
             for dir in roots {
-                filesystem.add(&dir.into_os_string());
+                filesystem.add(&dir.into_os_string(), true);
+            }
+
+            for dir in source_file_current_dir.clone() {
+                if !filesystem.exists(&dir, crate::compiler::walkdir::NodeKind::Directory) {
+                    filesystem.add(&dir.into_os_string(), false);
+                }
             }
 
             for source in &mut sources {
@@ -1193,7 +1199,6 @@ impl MSVC {
         log::debug!("query include dir and files done. {:?} elapsed time: {:?}",  &input.project, now.elapsed());
         
         let local_include_dirs = std::sync::Arc::new(source_file_current_dir);
-        
         
         let solution = std::sync::Arc::new(input.solution.to_string_lossy().to_string());
         let project = std::sync::Arc::new(input.project.to_string_lossy().to_string());
@@ -1442,77 +1447,29 @@ impl MSVC {
     }
 
     async fn parser_sourcefile_sync_dependency(&self, path: String, 
-        defines: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, Option<String>>>>, 
+        defines: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, crate::compiler::dependency::MacroDef>>>, 
         include_dirs: std::sync::Arc<std::vec::Vec<std::path::PathBuf>>,
         solution: std::sync::Arc<String>,
         project: std::sync::Arc<String>, 
         cache: std::sync::Arc<dashmap::DashSet::<String>>,
-        resolve_dependency_includes: std::sync::Arc<dashmap::DashMap::<String, std::sync::Arc<tokio::sync::RwLock<std::vec::Vec<crate::compiler::dependency::ExtractIncludeItem>>>>>,
+        resolve_dependency_includes: dependency::ExtractedDependencyCode,
         stream: tokio::sync::mpsc::Sender<crate::communicate::packager::ArchiveArgs>) {
-
-        let current_defines = std::sync::Arc::new(std::sync::RwLock::new(defines.read().unwrap().clone()));
-
-        let prepare_queue = dependency::PrepareQueue::new();
-        let mut prepare_tasks = Vec::with_capacity(PREPARE_WORKER_LIMIT);
-        for _ in 0..PREPARE_WORKER_LIMIT {
-            let prepare_queue = prepare_queue.clone();
-            let prepare_includes = resolve_dependency_includes.clone();
-            let dirs = include_dirs.clone();
-            let solution = solution.clone();
-            let project = project.clone();
-            let cache = cache.clone();
-            let stream = stream.clone();
-            prepare_tasks.push(tokio::task::spawn_blocking(move || {
-                while let Some(request) = prepare_queue.pop() {
-                    let ok = if let Some(writer) = request.writer {
-                        let dirs_ = dependency::include_dirs_with_parent(std::path::Path::new(&request.path), &dirs);
-                        dependency::extract_sourcefile_and_sync_dependency(
-                            &request.path, writer, dirs_.as_ref(), &solution,
-                            &project, &cache, &prepare_includes, &stream,
-                        )
-                    }
-                    else {
-                        dependency::enqueue_dependency_source(
-                            &request.path, &solution, &project, &cache, &stream,
-                        )
-                    };
-                    if ok && !prepare_queue.is_closed() {
-                        let items = request.items.blocking_read();
-                        dependency::prefetch_unconditional_includes(
-                            &items, &prepare_includes, Some(&cache), &prepare_queue,
-                            &std::collections::HashSet::new(),
-                        );
-                    }
-                }
-            }));
-        }
-
-        let parser_queue = prepare_queue.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let mut visited = std::collections::HashSet::new();
-            let headers = dependency::parser_sourcefile_with_macro_definition(
-                &path, &current_defines, &include_dirs, &solution, &project, &cache,
-                &resolve_dependency_includes, &stream, Some(&parser_queue), &mut visited
-            );
-            parser_queue.close();
-            log::info!("Recursive parsed sourcefile {} len: {} headers: \n{}", path, headers.len() , headers.join("\n"));
-        }).await;
-
-        if let Err(error) = result {
-            prepare_queue.close();
-            log::error!("dependency parser task failed: {:?}", error);
-        }
-
-        for prepare_task in prepare_tasks {
-            if let Err(error) = prepare_task.await {
-                log::error!("dependency preparer task failed: {:?}", error);
-            }
-        }
+        dependency::parse_and_sync_sourcefile_dependency(
+            path,
+            defines,
+            include_dirs,
+            solution,
+            project,
+            cache,
+            resolve_dependency_includes,
+            stream,
+        )
+        .await;
     }
 
     async fn parser_sourcefile_sync_dependency_parallel(&self, 
         path: String, 
-        defines: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, Option<String>>>>, 
+        defines: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, crate::compiler::dependency::MacroDef>>>, 
         include_dirs: &std::vec::Vec::<std::path::PathBuf>,
         solution: std::sync::Arc<String>,
         project: std::sync::Arc<String>, 
@@ -1574,7 +1531,7 @@ impl MSVC {
 
     async fn parser_sourcefile_sync_dependency_single(
         path: String, 
-        defines: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, Option<String>>>>, 
+        defines: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, crate::compiler::dependency::MacroDef>>>, 
         include_dirs: std::sync::Arc<std::vec::Vec<std::path::PathBuf>>,
         solution: std::sync::Arc<String>,
         project: std::sync::Arc<String>, 
@@ -1624,18 +1581,8 @@ impl MSVC {
     
             let _ = stream.send(archive).await;
             
-            let parent = p.parent().unwrap_or_else(|| std::path::Path::new("")).to_path_buf();
-
-            let dependency;
-            if !include_dirs.contains(&parent) {
-                let mut source_include_dirs_exten = Vec::with_capacity(include_dirs.len() + 1);
-                source_include_dirs_exten.push(parent.clone());
-                source_include_dirs_exten.extend_from_slice(&include_dirs);
-                dependency = dependency::parser_sourcefile_dependency(&content, defines.clone(), &source_include_dirs_exten);
-            }
-            else {
-                dependency = dependency::parser_sourcefile_dependency(&content, defines.clone(), &include_dirs);
-            }
+            let search_dirs = dependency::include_dirs_with_parent(p, &include_dirs);
+            let dependency = dependency::parser_sourcefile_dependency(&content, defines.clone(), search_dirs);
 
             *_write_guard = dependency.clone().into_iter().collect::<std::collections::HashSet<String>>();
             drop(_write_guard);
@@ -2788,10 +2735,11 @@ struct CompileAction {
     pub object_file: GeneratedObject,
     pub pdb_file: ProgramDataBase,
     pub include_dir: Vec<std::path::PathBuf>,
-    pub defines: std::collections::HashMap<std::string::String, Option<std::string::String>>,
+    pub defines: std::collections::HashMap<std::string::String, crate::compiler::dependency::MacroDef>,
 }
 
-fn parse_action_from_commands(build_and_compiler_type: &std::ffi::OsString, compiler_commands: &Vec<std::ffi::OsString>, working_dir: &std::ffi::OsString) -> CompileAction {
+fn parse_action_from_commands(build_and_compiler_type: &std::ffi::OsString, compiler_commands: &Vec<std::ffi::OsString>,
+         working_dir: &std::ffi::OsString, compiler_path: &std::ffi::OsString) -> CompileAction {
 
     let working_dir = std::path::PathBuf::from(working_dir);
 
@@ -2801,14 +2749,36 @@ fn parse_action_from_commands(build_and_compiler_type: &std::ffi::OsString, comp
     let mut object_file = GeneratedObject::NoneObjPath;
     let mut pdb_file = ProgramDataBase::NonePDBPath;
     let mut include_dir: Vec<std::path::PathBuf> = Vec::new();
-    let mut defines: std::collections::HashMap<std::string::String, Option<std::string::String>> = std::collections::HashMap::new();
+    let mut defines: std::collections::HashMap<std::string::String, crate::compiler::dependency::MacroDef> = std::collections::HashMap::new();
 
     let mut compile_other_commands: Vec<std::ffi::OsString> = Vec::new();
-
+    
     if build_and_compiler_type.to_string_lossy().contains("msbuild")
         || build_and_compiler_type.to_string_lossy().contains("cmake")
         || build_and_compiler_type.to_string_lossy().contains("dist") {
-        
+
+        let define = crate::compiler::dependency::ProcessorDefines::msvc();
+        define.macros.iter().for_each(|(k, v)| {
+            defines.insert(k.clone(), v.clone());
+        });
+
+        if let Some(version) = extract_version(compiler_path) {
+            let define = crate::compiler::dependency::ProcessorDefines::msvc_version(&version);
+            define.macros.iter().for_each(|(k, v)| {
+                defines.insert(k.clone(), v.clone());
+            });
+        }
+        else {
+            log::warn!("Failed to extract version from compiler path: {}", compiler_path.to_string_lossy());
+        }
+
+        let define = crate::compiler::dependency::ProcessorDefines::stl();
+        define.macros.iter().for_each(|(k, v)| {
+            defines.insert(k.clone(), v.clone());
+        });
+
+        defines.insert("_CPPRTTI".to_string(), crate::compiler::dependency::MacroDef::Object(None));
+
         let empty = std::ffi::OsString::new();
         let next = compiler_commands.iter().skip(1).chain(std::iter::once(&empty));
         for (command, value) in compiler_commands.iter().zip(next) {
@@ -2901,11 +2871,14 @@ fn parse_action_from_commands(build_and_compiler_type: &std::ffi::OsString, comp
                 if let Some(index) = value.to_string_lossy().find("=") {
                     let key = value.to_string_lossy()[..index].to_string();
                     let value = value.to_string_lossy()[index + 1..].to_string();
-                    defines.insert(key, Some(value));
+                    defines.insert(key, crate::compiler::dependency::MacroDef::Object(Some(value)));
                 }
                 else {
-                    defines.insert(value.to_string_lossy().to_string(), None);
+                    defines.insert(value.to_string_lossy().to_string(), crate::compiler::dependency::MacroDef::Object(None));
                 }
+            }
+            else {
+                choose_defines(&mut defines, &command);
             }
 
             if !isother {
@@ -2930,21 +2903,6 @@ fn parse_action_from_commands(build_and_compiler_type: &std::ffi::OsString, comp
         }
     }
 
-    let compiler_predefined: &[(&str, Option<&str>)] = &[
-        ("_WIN32", None), ("_WIN64", None),
-        ("_M_X64", Some("100")), ("_M_AMD64", Some("100")),
-        ("_MSC_VER", Some("1944")), ("_MSC_FULL_VER", Some("194435219")),
-        ("_MSC_BUILD", None), ("_MSVC_LANG", Some("201402L")),
-        ("__cplusplus", Some("201402L")), ("_MT", None), ("_DEBUG", None),
-        ("_INTEGRAL_MAX_BITS", Some("64")),
-        ("__STDC_HOSTED__", None), ("__STDC_VERSION__", Some("201710L")),
-        ("_WCHAR_T_DEFINED", None), ("_NATIVE_WCHAR_T_DEFINED", None),
-    ];
-    
-    for &(k, v) in compiler_predefined {
-        defines.insert(k.to_string(), v.map(|s| s.to_string()));
-    }
-
     return CompileAction {
         precompile_2_stdout,
         compile_source_file: sourcefile,
@@ -2956,6 +2914,61 @@ fn parse_action_from_commands(build_and_compiler_type: &std::ffi::OsString, comp
         defines,
     }
 
+}
+
+fn choose_defines(defines: &mut std::collections::HashMap<String, crate::compiler::dependency::MacroDef>, command: &str) {
+    if command == "/GR-" {
+        //_CPPRTTI
+        defines.remove("_CPPRTTI");
+    }
+    else if command == "/TP" || command == "/Tp" {
+        defines.insert("__cplusplus".to_string(), crate::compiler::dependency::MacroDef::Object(Some("199711L".to_string())));
+    }
+    else if command == "/EHsc" || command == "/EHs"  || command == "/EHa" || command == "/EHac" || command == "/EHsr" {
+        defines.insert("_CPPUNWIND".to_string(), crate::compiler::dependency::MacroDef::Object(None));
+    }
+    else if command == "/MD" || command == "/MDd" {
+        defines.insert("_DLL".to_string(), crate::compiler::dependency::MacroDef::Object(None));
+    }
+    else if command == "/Zc:__cplusplus-" {
+        if let Some(v) = defines.get_mut("__cplusplus") {
+            *v = crate::compiler::dependency::MacroDef::Object(Some("199711L".to_string()));
+        }
+        else {
+            defines.insert("__cplusplus".to_string(), crate::compiler::dependency::MacroDef::Object(Some("199711L".to_string())));
+        }
+    }
+    else if command == "/Zc:__cplusplus" {
+        defines.remove("__cplusplus");
+        if let Some(v) = defines.get("_MSVC_LANG") {
+            defines.insert("__cplusplus".to_string(), v.clone());
+        }
+    }
+    else if command.starts_with("/std:") {
+        let define = crate::compiler::dependency::ProcessorDefines::std(&command);
+        define.macros.iter().for_each(|(k, v)| {
+            defines.insert(k.clone(), v.clone()); 
+        });
+    }
+    else if command == "DEBUG" || command == "_DEBUG" {
+        defines.remove("_HAS_ITERATOR_DEBUGGING");
+        defines.insert("_HAS_ITERATOR_DEBUGGING".to_string(), crate::compiler::dependency::MacroDef::Object(Some(1.to_string())));
+        defines.remove("_ITERATOR_DEBUG_LEVEL");
+        defines.insert("_ITERATOR_DEBUG_LEVEL".to_string(), crate::compiler::dependency::MacroDef::Object(Some(2.to_string())));
+        defines.remove("_SECURE_SCL");
+        defines.insert("_SECURE_SCL".to_string(), crate::compiler::dependency::MacroDef::Object(Some(1.to_string())));
+    }
+}
+
+fn extract_version(compiler_path: &std::ffi::OsString) -> Option<String> {
+    let path = compiler_path.to_string_lossy();
+    let parts: Vec<_> = path.split('\\').collect();
+    for (i, part) in parts.iter().enumerate() {
+        if *part == "MSVC" && i + 1 < parts.len() {
+            return Some(parts[i + 1].to_string());
+        }
+    }
+    None
 }
 
 fn tidyup_commands_for_precompile(compiler_commands: &Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
@@ -3842,7 +3855,7 @@ mod tests {
     #[test]
     fn parse_action_from_commands_test() {
         let compiler_commands = ["/c", "/I", "G:\\OpenSource\\llvm-project\\build\\lib\\Target\\PowerPC", "/Zi", "/nologo", "/W4", "/WX-", "/diagnostics:column", "/MP", "/Od", "/Ob0", "/Oi", "/D", "_UNICODE", "/D", "UNICODE", "/D", "WIN32", "/D", "_WINDOWS", "/D", "_HAS_EXCEPTIONS=0", "/D", "GTEST_HAS_RTTI=0", "/D", "LLVM_BUILD_STATIC", "/D", "_CRT_SECURE_NO_DEPRECATE", "/D", "_CRT_SECURE_NO_WARNINGS", "/D", "_SCL_SECURE_NO_WARNINGS", "/D", "UNICODE", "/D", "_UNICODE", "/D", "__STDC_CONSTANT_MACROS", "/D", "__STDC_FORMAT_MACROS", "/D", "__STDC_LIMIT_MACROS", "/D", "CMAKE_INTDIR=\\\"Debug\\\"", "/Zc:preprocessor", "/Gm-", "/RTC1", "/MDd", "/GS", "/fp:precise", "/Zc:wchar_t", "/Zc:forScope", "/Zc:inline", "/GR-", "/std:c++17", "/permissive-", "/FoLLVMExegesisTests.dir\\Debug\\/X86/BenchmarkResultTest.cpp.obj", "/FdLLVMExegesisTests.dir\\Debug\\vc143.pdb", "/external:W4", "/Gd", "/TP", "/wd4141", "/wd4146",  "/wd4204", "/wd4577", "/wd4091", "/wd4592", "/wd4319", "/wd4709", "/errorReport:prompt", "/we4238", "/bigobj", "-w14062", "/Gw", "/EHs-c-", "G:\\OpenSource\\llvm-project\\llvm\\unittests\\tools\\llvm-exegesis\\X86\\BenchmarkResultTest.cpp"].iter().map(|item|std::ffi::OsString::from(item)).collect::<Vec<_>>();
-        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &compiler_commands, &std::ffi::OsString::from("G:\\OpenSource\\llvm-project\\build\\unittests\\tools\\llvm-exegesis"));
+        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &compiler_commands, &std::ffi::OsString::from("G:\\OpenSource\\llvm-project\\build\\unittests\\tools\\llvm-exegesis"), &std::ffi::OsString::new());
         println!("[parsed actions: {:#?}", actions);
 
         let compiler_commands = ["/c", "/I", "G:\\OpenSource\\llvm-project\\build\\lib\\Target\\PowerPC", "/Zi", "/nologo", "/W4", "/WX-", "/diagnostics:column", "/MP", "/Od", "/Ob0", "/Oi", "/D", "_UNICODE", "/D", "UNICODE", "/D", "WIN32", "/D", "_WINDOWS", "/D", "_HAS_EXCEPTIONS=0", "/D", "GTEST_HAS_RTTI=0", "/D", "LLVM_BUILD_STATIC", "/D", "_CRT_SECURE_NO_DEPRECATE", "/D", "_CRT_SECURE_NO_WARNINGS", "/D", "_SCL_SECURE_NO_WARNINGS", "/D", "UNICODE", "/D", "_UNICODE", "/D", "__STDC_CONSTANT_MACROS", "/D", "__STDC_FORMAT_MACROS", "/D", "__STDC_LIMIT_MACROS", "/D", "CMAKE_INTDIR=\\\"Debug\\\"", "/Zc:preprocessor", "/Gm-", "/RTC1", "/MDd", "/GS", "/fp:precise", "/Zc:wchar_t", "/Zc:forScope", "/Zc:inline", "/GR-", "/std:c++17", "/permissive-", "/FoLLVMExegesisTests.dir\\Debug\\/X86/BenchmarkResultTest.cpp.obj", "/FdLLVMExegesisTests.dir\\Debug\\vc143.pdb", "/external:W4", "/Gd", "/TP", "/wd4141", "/wd4146",  "/wd4204", "/wd4577", "/wd4091", "/wd4592", "/wd4319", "/wd4709", "/errorReport:prompt", "/we4238", "/bigobj", "-w14062", "/Gw", "/EHs-c-", 
@@ -3851,7 +3864,7 @@ mod tests {
             "E:\\TestFuture\\GammaRay\\GammaRayTool\\3rdparty\\kde\\kmodelindexproxymapper.cpp", 
             "E:\\TestFuture\\GammaRay\\GammaRayTool\\3rdparty\\kde\\kdescendantsproxymodel.cpp", 
             "E:\\TestFuture\\GammaRay\\GammaRayTool\\3rdparty\\kde\\kitemmodels_debug.cpp"].iter().map(|item|std::ffi::OsString::from(item)).collect::<Vec<_>>();
-        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &compiler_commands, &std::ffi::OsString::from("G:\\OpenSource\\llvm-project\\build\\unittests\\tools\\llvm-exegesis"));
+        let actions = parse_action_from_commands(&std::ffi::OsString::from("msbuild"), &compiler_commands, &std::ffi::OsString::from("G:\\OpenSource\\llvm-project\\build\\unittests\\tools\\llvm-exegesis"), &std::ffi::OsString::new());
         println!("[parsed actions: {:#?}", actions);
     }
 
@@ -4057,6 +4070,261 @@ mod tests {
             assert!(initial_defines.read().unwrap().is_empty());
 
             // 清理测试临时目录
+            std::fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_multi_source_and_multi_node_sync_dedups_and_re_reads_from_disk() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("crew-multi-node-dep-{}-{unique}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+
+            let shared_root = dir.join("shared_root.h");
+            let shared_leaf = dir.join("shared_leaf.h");
+            let branch_on = dir.join("branch_on.h");
+            let branch_off = dir.join("branch_off.h");
+
+            std::fs::write(
+                &shared_root,
+                b"#ifndef SHARED_ROOT_H\n#define SHARED_ROOT_H\n#include \"shared_leaf.h\"\n#ifdef USE_ON\n#include \"branch_on.h\"\n#else\n#include \"branch_off.h\"\n#endif\n#endif\n",
+            ).unwrap();
+            std::fs::write(&shared_leaf, b"#pragma once\nint leaf();\n").unwrap();
+            std::fs::write(&branch_on, b"#pragma once\nint on_fn();\n").unwrap();
+            std::fs::write(&branch_off, b"#pragma once\nint off_fn();\n").unwrap();
+
+            let mut sources = Vec::new();
+            for idx in 0..8 {
+                let src = dir.join(format!("tu_{idx}.cpp"));
+                let body = if idx % 2 == 0 {
+                    b"#define USE_ON 1\n#include \"shared_root.h\"\n".as_slice()
+                } else {
+                    b"#include \"shared_root.h\"\n".as_slice()
+                };
+                std::fs::write(&src, body).unwrap();
+                sources.push(src);
+            }
+
+            let compiler = MSVC {
+                work_env: crate::platform::windows::WindowsCompilerEnv {
+                    winkits_includes_path: Vec::new(),
+                    compiler_path: std::path::PathBuf::new(),
+                    msvc_includes_path: Vec::new(),
+                    msvc_version: String::new(),
+                    env_args: String::new(),
+                },
+                runtime: std::sync::Arc::new(tokio::runtime::Handle::current()),
+                sender: std::sync::Arc::new(std::sync::Mutex::new(crate::communicate::distributor::Distributor::default())),
+                output_callback: std::sync::Arc::new(|_| Box::new(async {})),
+            };
+
+            let shared_extracted: dependency::ExtractedDependencyCode = std::sync::Arc::new(dashmap::DashMap::new());
+            let initial_defines = std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+            let include_dirs = std::sync::Arc::new(vec![dir.clone()]);
+            let solution = std::sync::Arc::new("Sol".to_string());
+            let project = std::sync::Arc::new("Proj".to_string());
+
+            let node_a_cache = std::sync::Arc::new(dashmap::DashSet::new());
+            let node_b_cache = std::sync::Arc::new(dashmap::DashSet::new());
+            let (node_a_tx, mut node_a_rx) = tokio::sync::mpsc::channel(64);
+            let (node_b_tx, mut node_b_rx) = tokio::sync::mpsc::channel(64);
+
+            let mut tasks = tokio::task::JoinSet::new();
+            for (idx, src) in sources.iter().enumerate() {
+                let compiler = compiler.clone();
+                let path = src.to_string_lossy().into_owned();
+                let defines = initial_defines.clone();
+                let dirs = include_dirs.clone();
+                let sol = solution.clone();
+                let proj = project.clone();
+                let extracted = shared_extracted.clone();
+                // 0..4 go to node A, 4..8 go to node B
+                let (cache, tx) = if idx < 4 {
+                    (node_a_cache.clone(), node_a_tx.clone())
+                } else {
+                    (node_b_cache.clone(), node_b_tx.clone())
+                };
+                tasks.spawn(async move {
+                    compiler
+                        .parser_sourcefile_sync_dependency(path, defines, dirs, sol, proj, cache, extracted, tx)
+                        .await;
+                });
+            }
+            while let Some(res) = tasks.join_next().await {
+                res.unwrap();
+            }
+            drop(node_a_tx);
+            drop(node_b_tx);
+
+            let mut node_a_sent_list = Vec::new();
+            while let Ok(archive) = node_a_rx.try_recv() {
+                assert!(!archive.content.is_empty());
+                node_a_sent_list.push(archive.path);
+            }
+            let mut node_b_sent_list = Vec::new();
+            while let Ok(archive) = node_b_rx.try_recv() {
+                assert!(!archive.content.is_empty());
+                node_b_sent_list.push(archive.path);
+            }
+
+            let normalized = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+            // Each node compiled 4 .cpp files (both even and odd) + 4 shared headers = exactly 8 unique sends per node (no duplicates!).
+            let node_a_unique: std::collections::HashSet<_> = node_a_sent_list.iter().cloned().collect();
+            let node_b_unique: std::collections::HashSet<_> = node_b_sent_list.iter().cloned().collect();
+            assert_eq!(node_a_sent_list.len(), 8);
+            assert_eq!(node_a_unique.len(), 8);
+            assert_eq!(node_b_sent_list.len(), 8);
+            assert_eq!(node_b_unique.len(), 8);
+
+            for expected_hdr in [&shared_root, &shared_leaf, &branch_on, &branch_off] {
+                assert!(node_a_unique.contains(&normalized(expected_hdr)));
+                assert!(node_b_unique.contains(&normalized(expected_hdr)));
+            }
+
+            std::fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
+    #[test]
+    fn test_immediate_streaming_sends_before_dfs_completes_and_handles_backpressure() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("crew-immediate-stream-{}-{unique}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+
+            let source = dir.join("main.cpp");
+            let fast_hdr = dir.join("fast.h");
+            let gated_hdr = dir.join("gated.h");
+            let mut extra_hdrs = Vec::new();
+            let mut gated_body = String::from("#pragma once\n");
+            for i in 0..8 {
+                let p = dir.join(format!("tail_{i}.h"));
+                std::fs::write(&p, format!("#pragma once\nint tail_{i}();\n")).unwrap();
+                gated_body.push_str(&format!("#include \"tail_{i}.h\"\n"));
+                extra_hdrs.push(p);
+            }
+            let unused_hdr = dir.join("unused_branch.h");
+            std::fs::write(&unused_hdr, b"#pragma once\n").unwrap();
+            gated_body.push_str("#ifdef NEVER_SET\n#include \"unused_branch.h\"\n#endif\n");
+
+            std::fs::write(&fast_hdr, b"#pragma once\nint fast();\n").unwrap();
+            std::fs::write(&gated_hdr, gated_body.as_bytes()).unwrap();
+            std::fs::write(&source, b"#include \"fast.h\"\n#include \"gated.h\"\n").unwrap();
+
+            let normalized = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+            let gated_norm = normalized(&gated_hdr);
+
+            let shared_extracted: dependency::ExtractedDependencyCode = std::sync::Arc::new(dashmap::DashMap::new());
+            let gated_slot = dependency::get_or_insert_header_slot(&gated_norm, &shared_extracted);
+            assert!(gated_slot.try_claim());
+
+            let compiler = MSVC {
+                work_env: crate::platform::windows::WindowsCompilerEnv {
+                    winkits_includes_path: Vec::new(),
+                    compiler_path: std::path::PathBuf::new(),
+                    msvc_includes_path: Vec::new(),
+                    msvc_version: String::new(),
+                    env_args: String::new(),
+                },
+                runtime: std::sync::Arc::new(tokio::runtime::Handle::current()),
+                sender: std::sync::Arc::new(std::sync::Mutex::new(crate::communicate::distributor::Distributor::default())),
+                output_callback: std::sync::Arc::new(|_| Box::new(async {})),
+            };
+
+            let cache = std::sync::Arc::new(dashmap::DashSet::new());
+            // Use a tiny bounded channel (capacity = 2) to exercise both immediate fast-path sends
+            // and non-blocking overflow streaming while >10 files are synced.
+            let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+
+            let parse_handle = tokio::spawn({
+                let compiler = compiler.clone();
+                let source_path = source.to_string_lossy().into_owned();
+                let defines = std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+                let include_dirs = std::sync::Arc::new(vec![dir.clone()]);
+                let sol = std::sync::Arc::new("Sol".to_string());
+                let proj = std::sync::Arc::new("Proj".to_string());
+                let cache = cache.clone();
+                let shared_extracted = shared_extracted.clone();
+                async move {
+                    compiler
+                        .parser_sourcefile_sync_dependency(
+                            source_path,
+                            defines,
+                            include_dirs,
+                            sol,
+                            proj,
+                            cache,
+                            shared_extracted,
+                            tx,
+                        )
+                        .await;
+                }
+            });
+
+            // While `gated.h` is STILL blocked mid-extraction (so DFS cannot finish!),
+            // `main.cpp` and `fast.h` MUST already arrive on `rx`.
+            let first = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("expected immediate send before DFS finished")
+                .unwrap();
+            let second = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("expected second immediate send before DFS finished")
+                .unwrap();
+            assert!(!parse_handle.is_finished(), "DFS should still be waiting on gated.h");
+
+            let mut received_paths = vec![first.path, second.path];
+            assert!(received_paths.contains(&normalized(&source)));
+            assert!(received_paths.contains(&normalized(&fast_hdr)));
+
+            // Unblock `gated.h` and drain remaining streamed files across the capacity-2 channel.
+            let gated_items = dependency::extract_sourcefile_includes(
+                gated_body.as_bytes(),
+                std::slice::from_ref(&dir),
+            );
+            gated_slot.finish_ok(gated_items);
+
+            let drain_handle = tokio::spawn(async move {
+                let mut rest = Vec::new();
+                while let Some(archive) = rx.recv().await {
+                    assert!(!archive.content.is_empty());
+                    rest.push(archive.path);
+                }
+                rest
+            });
+
+            parse_handle.await.unwrap();
+            received_paths.extend(drain_handle.await.unwrap());
+
+            let unique_set: std::collections::HashSet<_> = received_paths.iter().cloned().collect();
+            // main.cpp + fast.h + gated.h + 8 tail headers = 11 files, no duplicates, no unused_branch.h
+            assert_eq!(received_paths.len(), 11);
+            assert_eq!(unique_set.len(), 11);
+            assert!(unique_set.contains(&gated_norm));
+            for tail in &extra_hdrs {
+                assert!(unique_set.contains(&normalized(tail)));
+            }
+            assert!(!unique_set.contains(&normalized(&unused_hdr)));
+
             std::fs::remove_dir_all(dir).unwrap();
         });
     }
