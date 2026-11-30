@@ -125,18 +125,19 @@ unsafe fn redirect_syscall_2_cocrew() {
                     let responders_ = responders.clone();
                     // receive command from named pipe and send it to sync caller in functions
                     let _handle_r = runtime_.spawn_blocking(move || {
+                        let event = win::System::Threading::CreateEventW(
+                            std::ptr::null_mut(),
+                            win::Foundation::TRUE, 
+                            win::Foundation::FALSE,
+                            std::ptr::null_mut()
+                        );
+                        let _eg = EventGuard(event);
                         let mut moredata = Vec::new();
                         loop {
                             let mut buffer: [u8; 512] = [0 as u8; 512];
                             let mut bytes: u32= 0;
-                            
-                            let event = win::System::Threading::CreateEventW(
-                                std::ptr::null_mut(),
-                                win::Foundation::TRUE, 
-                                win::Foundation::FALSE,
-                                std::ptr::null_mut()
-                            );
 
+                            win::System::Threading::ResetEvent(event);
                             let mut overlapped: win::System::IO::OVERLAPPED = std::mem::zeroed();
                             overlapped.hEvent = event;
 
@@ -147,8 +148,6 @@ unsafe fn redirect_syscall_2_cocrew() {
                                 &mut bytes,
                                 &mut overlapped,
                             );
-                            
-                            let _eg = EventGuard(event);
 
                             if result == win::Foundation::FALSE {
 
@@ -302,6 +301,14 @@ unsafe fn redirect_syscall_2_cocrew() {
 
                     //send virtual syscall mpsc message to cocrew by named pipe
                     let mut rx = {REDIRECT_SYS_CALL_CHANNEL.rx.lock().unwrap().take().unwrap()};
+                    let event =  win::System::Threading::CreateEventW(
+                        std::ptr::null_mut(),
+                        win::Foundation::TRUE, 
+                        win::Foundation::FALSE,
+                        std::ptr::null_mut()
+                    );
+                    let _eg = EventGuard(event);
+
                     loop {
                         let mirror_sys_call = rx.blocking_recv();
                         match mirror_sys_call {
@@ -314,13 +321,7 @@ unsafe fn redirect_syscall_2_cocrew() {
                                     responders_.lock().unwrap().insert(mirror_call.cid, responder);
                                 }
 
-                                let event =  win::System::Threading::CreateEventW(
-                                    std::ptr::null_mut(),
-                                    win::Foundation::TRUE, 
-                                    win::Foundation::FALSE,
-                                    std::ptr::null_mut()
-                                );
-
+                                win::System::Threading::ResetEvent(event);
                                 let mut overlapped: win::System::IO::OVERLAPPED = std::mem::zeroed();
                                 overlapped.hEvent = event;
 
@@ -333,7 +334,6 @@ unsafe fn redirect_syscall_2_cocrew() {
                                     &mut overlapped
                                 );
                                 
-                                let _eg = EventGuard(event);
 
                                 if result == win::Foundation::FALSE {
                                     let error = win::Foundation::GetLastError();

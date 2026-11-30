@@ -9,6 +9,12 @@ pub fn output_debug_string(message: &String) {
     }
 }
 
+#[repr(C)]
+struct NativeWriteRequest {
+    overlapped: windows_sys::Win32::System::IO::OVERLAPPED,
+    message: String,
+}
+
 pub unsafe fn redirect_stdout_log_2_cocrew() {
 
     use std::os::windows::ffi::OsStrExt;
@@ -41,13 +47,18 @@ pub unsafe fn redirect_stdout_log_2_cocrew() {
                 );
 
                 if !pipe_handle.is_null() && pipe_handle != win::Foundation::INVALID_HANDLE_VALUE {
+                    win::Storage::FileSystem::SetFileCompletionNotificationModes(
+                        pipe_handle,
+                        win::System::WindowsProgramming::FILE_SKIP_COMPLETION_PORT_ON_SUCCESS as u8
+                        | win::System::WindowsProgramming::FILE_SKIP_SET_EVENT_ON_HANDLE as u8
+                    );
 
                     let pipe_handle = tools::ptr::HandleBox::new(pipe_handle);
 
                     if win::System::IO::CreateIoCompletionPort(
                         pipe_handle.get().to_owned(),
                         iocp_handle.get().to_owned(),
-                        0,
+                        1,
                         0
                     ).is_null() {
                         win::Foundation::CloseHandle(iocp_handle.get().to_owned());
@@ -62,14 +73,21 @@ pub unsafe fn redirect_stdout_log_2_cocrew() {
 
                         match message {
                             Some(message) => {
-                                let mut overlapped: win::System::IO::OVERLAPPED = std::mem::zeroed();
+
+                                let ptr = message.as_ptr();
+                                let len = message.len() as u32;
+                                let request = Box::into_raw(Box::new(NativeWriteRequest {
+                                    overlapped:  std::mem::zeroed(),
+                                    message: message,
+                                }));
+
                                 let mut bytes: u32 = 0;
                                 let result = win::Storage::FileSystem::WriteFile(
                                     pipe_handle.get().to_owned(),
-                                    message.as_bytes().as_ptr(),
-                                    message.len() as u32,
+                                    ptr,
+                                    len,
                                     &mut bytes,
-                                    &mut overlapped
+                                    &mut (*request).overlapped
                                 );
 
                                 if result == win::Foundation::FALSE {
@@ -78,12 +96,16 @@ pub unsafe fn redirect_stdout_log_2_cocrew() {
                                         
                                     }
                                     else if error == win::Foundation::ERROR_BROKEN_PIPE || error == win::Foundation::ERROR_NO_DATA {
-                                        //break;
+                                        drop(Box::from_raw(request));
                                     }
                                     else {
+                                        drop(Box::from_raw(request));
                                         crate::logger::output_debug_string(&format!("write pipe error, failed code: {}, message: {}", error, tools::utils::get_winapi_error_message(error)));
                                         break;
                                     }
+                                }
+                                else {
+                                    drop(Box::from_raw(request));
                                 }
                             },
                             None => {
@@ -140,26 +162,29 @@ pub unsafe fn redirect_stdout_log_2_cocrew() {
     let _ = std::thread::spawn(move || {
         crate::logger::output_debug_string(&format!("GetQueuedCompletionStatus start."));
         loop {
-            let mut bytes: u32 = 0;
-            let mut key: usize = 0;
-            let mut overlapped: *mut win::System::IO::OVERLAPPED = std::ptr::null_mut();
+            let mut removed = 0u32;
+            let mut entries = [win::System::IO::OVERLAPPED_ENTRY::default(); 64];
 
-            let result = win::System::IO::GetQueuedCompletionStatus(
+            let result = win::System::IO::GetQueuedCompletionStatusEx(
                 iocp_handle_.get().to_owned(),
-                &mut bytes,
-                &mut key,
-                &mut overlapped,
-                win::System::Threading::INFINITE
+                entries.as_mut_ptr(),
+                64,
+                &mut removed,
+                win::System::Threading::INFINITE,
+                win::Foundation::FALSE,
             );
 
-            if result == win::Foundation::FALSE || bytes == 0 {
+            if result == win::Foundation::FALSE {
                 let error = win::Foundation::GetLastError();
                 crate::logger::output_debug_string(&format!("GetQueuedCompletionStatus failed, error code: {}, message: {}", error, tools::utils::get_winapi_error_message(error)));
                 break;
             }
             else {
-                if key == 0 {
-                    break;
+                for entry in entries.iter().take(removed as usize) {
+                    if !entry.lpOverlapped.is_null() {
+                        let request = Box::from_raw(entry.lpOverlapped as *mut NativeWriteRequest);
+                        drop(request);
+                    }
                 }
             }
         }
