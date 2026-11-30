@@ -276,11 +276,16 @@ impl FsNode {
                         }
                         None => {
                             if kind == NodeKind::Directory {
-                                return current_ref.dir.contains_key(s);
+                                if current_ref.dir.contains_key(s) {
+                                    return true;
+                                }
                             }
                             else if kind == NodeKind::File {
-                                return current_ref.files.contains_key(s);
+                                if current_ref.files.contains_key(s) {
+                                    return true;
+                                }
                             }
+                            break;
                         }
                     }
                 }
@@ -302,18 +307,24 @@ impl FsNode {
 
             while let Some(component) = components.next() {
                 let std::path::Component::Normal(name) = component else {
-                    return None;
+                    break;
                 };
 
                 let Some(name) = name.to_str() else {
-                    return None;
+                    break;
                 };
 
                 if components.peek().is_none() {
-                    return current.files.get(name).copied();
+                    if let Some(&size) = current.files.get(name) {
+                        return Some(size);
+                    }
+                    break;
                 }
 
-                current = current.dir.get(name)?.as_ref();
+                let Some(next) = current.dir.get(name) else {
+                    break;
+                };
+                current = next.as_ref();
             }
         }
 
