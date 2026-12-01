@@ -62,7 +62,7 @@ impl Distributor {
             return (None, notify);
         }
 
-        let (tx, rx) = tokio::sync::mpsc::channel::<super::packager::ArchiveArgs>(256);
+        let (tx, rx) = tokio::sync::mpsc::channel::<super::packager::ArchiveArgs>(512);
 
         let notify_ = notify.clone();
         let args = super::packager::ArchiveStreamArgs {

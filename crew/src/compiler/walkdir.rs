@@ -4,6 +4,7 @@
 //msvc.rs
 //mod.rs
 use compact_str::CompactString;
+
 #[derive(Clone, Default, Debug)]
 pub struct FsNode {
     pub dir: rustc_hash::FxHashMap<CompactString, Box<FsNode>>,
@@ -24,7 +25,7 @@ impl FsNode {
         }
     }
 
-    pub fn roots(&mut self, dirs: &mut Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    pub fn roots(&mut self, mut dirs: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
         dirs.sort();
 
         let mut result = Vec::new();
@@ -91,7 +92,7 @@ impl FsNode {
         return;
     }
 
-    pub fn add(&mut self, dir: &std::ffi::OsString) {
+    pub fn add(&mut self, dir: &std::ffi::OsString, gitignore: bool) {
         let nodea = self.dir
             .entry(CompactString::new(dir.to_string_lossy()))
             .or_insert_with(|| Box::new(FsNode::new()));
@@ -107,7 +108,7 @@ impl FsNode {
 
         let walker = ignore::WalkBuilder::new(dir)
             .hidden(true) 
-            .git_ignore(true)
+            .git_ignore(gitignore)
             .overrides(overrides)
             .build_parallel();
 
@@ -406,7 +407,7 @@ fn query_include_dir_ignore_test() {
     let path = std::env::current_dir().unwrap();
     println!("Current path: {:?}", path);
     let mut fs = FsNode::new();
-    fs.add(&path.into_os_string());
+    fs.add(&path.into_os_string(), true);
     println!("query_fs_node_test_elapsed: {:?}", now.elapsed());
     println!("query_fs_node_test_node: {:#?}", fs);
 
@@ -420,7 +421,7 @@ fn exists_file_or_dir_test() {
     let path = std::env::current_dir().unwrap();
     println!("Current path: {:?}", path);
     let mut fs = FsNode::new();
-    fs.add(&path.clone().into_os_string());
+    fs.add(&path.clone().into_os_string(), true);
     println!("query_fs_node_test_elapsed: {:?}", now.elapsed());
     println!("query_fs_node_test_node: {:#?}", fs);
 

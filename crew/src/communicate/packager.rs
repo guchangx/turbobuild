@@ -342,7 +342,7 @@ impl Sender {
 
     async fn dist_archive_stream(&mut self, args: ArchiveStreamArgs) -> ArchiveRecv {
 
-        let (tx, rx) = tokio::sync::mpsc::channel(256);
+        let (tx, rx) = tokio::sync::mpsc::channel(512);
         let request_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
 
         let mut receiver = args.rx;

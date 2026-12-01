@@ -45,7 +45,7 @@ pub fn compiler_redirect_syscall() {
         let notify_ = notify.clone();
         let mut joinset = tokio::task::JoinSet::new();
         
-        for _ in 1..std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8).max(8) {
+        for _ in 1..std::thread::available_parallelism().map(|n| (n.get() as f64 * 1.5) as usize).unwrap_or(8).max(32) {
             let notify = notify_.clone();
             joinset.spawn(async move {
                 notify.notified().await;
