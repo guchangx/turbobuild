@@ -1167,7 +1167,7 @@ pub unsafe fn nt_query_directory_file(
     else {
         //second or subsequent query.
         // > 64 i am not sure why
-        if (*io_status_block).Information < length as usize && (*io_status_block).Information > 64 && (*io_status_block).Anonymous.Status == windows_sys::Win32::Foundation::STATUS_SUCCESS {
+        if (*io_status_block).Information <= length as usize && (*io_status_block).Information > 64 && (*io_status_block).Anonymous.Status == windows_sys::Win32::Foundation::STATUS_SUCCESS {
 
             let maybe_filenames = NT_QUERY_DIR_FILE_HANDLE_MAP_NAMES.with(|cell| {
                 let handle_and_filenames = cell.borrow();
@@ -1181,6 +1181,7 @@ pub unsafe fn nt_query_directory_file(
                 let mut islastone = false;
                 let last_file_attribute_archive = win::Storage::FileSystem::FILE_ATTRIBUTE_ARCHIVE + 1;
                 let last_file_attribute_normal = win::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL + 1;
+                let last_file_attribute_dir = win::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY + 1;
                 let mut collectfiles: Vec<String> = Vec::new();
                 for (index, fileinfo) in filenames.iter().enumerate() {
 
@@ -1221,6 +1222,10 @@ pub unsafe fn nt_query_directory_file(
                         islastone = true;
                         attr = win::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
                         collectfiles.push(fileinfo[0].to_lowercase());
+                    }
+                    else if attr == last_file_attribute_dir {
+                        islastone = true;
+                        attr = win::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
                     }
 
                     entries_written = index + 1;
@@ -1431,6 +1436,7 @@ pub unsafe fn nt_query_directory_file(
                     let mut islastone = false;
                     let last_file_attribute_archive = win::Storage::FileSystem::FILE_ATTRIBUTE_ARCHIVE + 1;
                     let last_file_attribute_normal = win::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL + 1;
+                    let last_file_attribute_dir = win::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY + 1;
                     for (index, fileinfo) in filenames.iter().enumerate() {
                         let fileinfo = fileinfo.split('|').collect::<Vec<&str>>();
      
@@ -1443,6 +1449,11 @@ pub unsafe fn nt_query_directory_file(
                         let entry_size = base_size + virtual_file_name_bytes as usize;
 
                         let aligned_entry_size = (entry_size + 7) & !7; // Align to 8 bytes
+
+                        if current_offset + aligned_entry_size as usize > length as usize {
+                            crate::log!(error, "nt_query_directory_file: buffer overflow, current_offset: {}, aligned_entry_size: {}, length: {}", current_offset, aligned_entry_size, length);
+                            break;
+                        }
 
                         let entry_ptr = file_information.add(current_offset);
                         std::ptr::write_bytes(entry_ptr, 0u8, aligned_entry_size);
@@ -1462,6 +1473,10 @@ pub unsafe fn nt_query_directory_file(
                             islastone = true;
                             attr = win::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
                             collectfiles.push(fileinfo[0].to_lowercase());
+                        }
+                        else if attr == last_file_attribute_dir {
+                            islastone = true;
+                            attr = win::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
                         }
 
                         entries_written = index + 1;
@@ -1640,8 +1655,9 @@ fn fetch_directory_file_information(filename: &str) -> std::vec::Vec<String> {
     filenames.push("..|16".to_string());
 
     let filenamepath = std::path::Path::new(&filename[4..]);
-    let len = keys.len();
-    for (index, key ) in keys.iter().enumerate() {
+    let mut dirs = std::collections::HashSet::new();
+
+    for (_, key ) in keys.iter().enumerate() {
         let path = std::path::Path::new(key);
         if let Ok(relative) = path.strip_prefix(filenamepath) {
 
@@ -1654,22 +1670,15 @@ fn fetch_directory_file_information(filename: &str) -> std::vec::Vec<String> {
             };
             
             let more = components.next();
-            if more.is_some() {
-                if index == len - 1 {
-                    
-                    filenames.push(format!("{}|{}", first, 17));
-                } 
-                else {
+            if more.is_some() { 
+                //directory
+                if dirs.insert(first.clone()) {
                     filenames.push(format!("{}|{}", first, 16));
                 }
             }
             else {
-                if index == len - 1 {
-                    filenames.push(format!("{}|{}", first, 33));
-                }
-                else {
-                    filenames.push(format!("{}|{}", first, 32));
-                }
+                //file
+                filenames.push(format!("{}|{}", first, 32));
             }
         }
     }
