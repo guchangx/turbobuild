@@ -154,7 +154,6 @@ static PROCESS_ID: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
 fn read_project_property() {
     if let Ok(path) = std::env::current_exe() {
         if path.ends_with("mspdbsrv.exe") {
-            log!(trace, "read_project_property_from_shared_memory started.");
             unsafe {
                 let name = "Local\\MspdbsrvRedirectSharedMem".encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
                 let h_map = win::System::Memory::OpenFileMappingW(win::System::Memory::FILE_MAP_READ, 
@@ -190,7 +189,6 @@ fn read_project_property() {
             }
         }
         else {
-            log!(trace, "read_project_property_from_stdin started.");
     
             use std::io::{BufRead, BufReader};
             
@@ -233,9 +231,6 @@ fn read_project_property() {
             }
         }
     }
- 
-    
-    log!(trace, "read_project_property completed.");
 }
 
 static MODULE_PATH: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
@@ -258,7 +253,6 @@ fn fetch_module_path(hinst: win::Foundation::HINSTANCE) {
 fn fetch_args_from_command() {
     let commandline = std::env::args_os();
     let commands: Vec<std::ffi::OsString> = commandline.collect();
-    log!(debug, "current command line arguments: {:?}", commands);
     let mut includes = Vec::new();
     let mut sources_dir = std::collections::HashSet::new();
     let mut sources = std::collections::HashSet::new();
@@ -451,20 +445,17 @@ unsafe extern "system" fn DllMain(
             
             let ret = crate::detours::DetourRestoreAfterWith();
             if ret == win::Foundation::FALSE {
-                let error_code = win::Foundation::GetLastError();
-                log!(error, "DetourRestoreAfterWith failed, error code: {}.", error_code);
+                log!(error, "DetourRestoreAfterWith failed, error code: {}.", ret);
             }
 
             let ret = crate::detours::DetourTransactionBegin();
             if ret != win::Foundation::NO_ERROR as i32 {
-                let error_code = win::Foundation::GetLastError();
-                log!(error, "DetourTransactionBegin failed, error code: {}.", error_code);
+                log!(error, "DetourTransactionBegin failed, error code: {}.", ret);
             }
 
             let ret = crate::detours::DetourUpdateThread(win::System::Threading::GetCurrentThread() as _);
             if ret != win::Foundation::NO_ERROR as i32 {
-                let error_code = win::Foundation::GetLastError();
-                log!(error, "DetourUpdateThread failed, erro code: {}.", error_code);
+                log!(error, "DetourUpdateThread failed, erro code: {}.", ret);
             }
         
             //ENTRYPOINT = crate::detours::DetourGetEntryPoint(std::ptr::null_mut());
@@ -475,8 +466,7 @@ unsafe extern "system" fn DllMain(
             
             let ret = crate::detours::DetourTransactionCommit();
             if ret != win::Foundation::NO_ERROR as i32 {
-                let error_code = win::Foundation::GetLastError();
-                log!(error, "DetourTransactionCommit failed, error code: {}.", error_code);
+                log!(error, "DetourTransactionCommit failed, error code: {}.", ret);
             }
         },
         win::System::SystemServices::DLL_THREAD_ATTACH => {

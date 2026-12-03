@@ -23,7 +23,7 @@ async fn connect() -> Option<NamedPipeClient>
                     continue;
                 }
                 else {
-                    log!(debug, "redirect failed to connect artifacts named pipe: {:?}", err);
+                    log!(error, "redirect failed to connect artifacts named pipe: {:?}", err);
                     break;
                 }
             }
@@ -119,14 +119,13 @@ fn redirect_artifacts_2_cocrew() {
                                     buffer.extend_from_slice(&0u64.to_le_bytes());
                                     
                                     if let Err(err) = client.write_all(&buffer).await {
-                                        log!(debug, "redirect failed to write artifacts to named pipe: {:?}", err);
+                                        log!(error, "redirect failed to write artifacts to named pipe: {:?}", err);
                                         break;
                                     }
                                     
                                     //client.flush().await.unwrap();
                                     if let Some(done) = artifacts.done {
                                         let _ = done.send(());
-                                        log!(trace, "redirect_artifacts_2_cocrew done path: {}", artifacts.path);
                                     }
                                     chunks.remove(artifacts.path.as_ref());
                                     continue;
@@ -155,7 +154,7 @@ fn redirect_artifacts_2_cocrew() {
                                         buffer.extend_from_slice(&1u64.to_le_bytes());
                                     
                                         if let Err(err) = client.write_all(&buffer).await {
-                                            log!(debug, "redirect failed to write artifacts to named pipe: {:?}", err);
+                                            log!(error, "redirect failed to write artifacts to named pipe: {:?}", err);
                                             break;
                                         }
 
@@ -196,7 +195,7 @@ fn redirect_artifacts_2_cocrew() {
                                     buffer.extend_from_slice(&1u64.to_le_bytes());
     
                                     if let Err(err) = client.write_all(&buffer).await {
-                                        log!(debug, "redirect failed to write artifacts to named pipe: {:?}", err);
+                                        log!(error, "redirect failed to write artifacts to named pipe: {:?}", err);
                                         break;
                                     }
                                      
@@ -227,7 +226,7 @@ fn redirect_artifacts_2_cocrew() {
                                     buffer.extend_from_slice(&0u64.to_le_bytes());
                                     
                                     if let Err(err) = client.write_all(&buffer).await {
-                                        log!(debug, "redirect failed to write artifacts to named pipe: {:?}", err);
+                                        log!(error, "redirect failed to write artifacts to named pipe: {:?}", err);
                                         break;
                                     }
 
@@ -245,7 +244,7 @@ fn redirect_artifacts_2_cocrew() {
                 }
             }
             None => {
-                log!(debug, "redirect failed to connect artifacts redirect named pipe");
+                log!(error, "redirect failed to connect artifacts redirect named pipe");
             }
         }
     });
@@ -282,29 +281,28 @@ pub fn persist_artifact_to_local() {
                 {
                     Ok(file) => file,
                     Err(err) => {
-                        log!(debug, "failed to open artifact file: {:?}, error: {:?}", artifacts.path, err);
+                        log!(error, "failed to open artifact file: {:?}, error: {:?}", artifacts.path, err);
                         continue;
                     }
                 };
 
-                log!(debug, "open artifact file: {:?}", artifacts.path);
                 openfiles.insert(artifacts.path.as_ref().to_string(), file);
             }
 
-            log!(debug, "write artifact file: {:?}, offset: {:?}, size: {:?}, content length: {:?}", artifacts.path, artifacts.offset, artifacts.length, &artifacts.content.len());
+            log!(info, "write artifact file: {:?}, offset: {:?}, size: {:?}, content length: {:?}", artifacts.path, artifacts.offset, artifacts.length, &artifacts.content.len());
 
             if artifacts.length > 0 {
                 let file = openfiles.get_mut(artifacts.path.as_ref()).unwrap();
                 file.seek(tokio::io::SeekFrom::Start(artifacts.offset as u64)).await.unwrap();
     
                 if let Err(err) = file.write_all(&artifacts.content).await {
-                    log!(debug, "failed to write artifacts to local file: {:?}, error: {:?}", artifacts.path, err);
+                    log!(error, "failed to write artifacts to local file: {:?}, error: {:?}", artifacts.path, err);
                 }
             } 
             else {
                 let mut file = openfiles.remove(artifacts.path.as_ref()).unwrap();
                 if let Err(err) = file.flush().await {
-                    log!(debug, "failed to flush artifacts to local file: {:?}, error: {:?}", artifacts.path, err);
+                    log!(error, "failed to flush artifacts to local file: {:?}, error: {:?}", artifacts.path, err);
                 }
             }
         };

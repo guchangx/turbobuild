@@ -160,7 +160,6 @@ pub unsafe fn redirect_stdout_log_2_cocrew() {
     });
 
     let _ = std::thread::spawn(move || {
-        crate::logger::output_debug_string(&format!("GetQueuedCompletionStatus start."));
         loop {
             let mut removed = 0u32;
             let mut entries = [win::System::IO::OVERLAPPED_ENTRY::default(); 64];
@@ -189,7 +188,6 @@ pub unsafe fn redirect_stdout_log_2_cocrew() {
             }
         }
         win::Foundation::CloseHandle(iocp_handle_.get().to_owned());
-        crate::logger::output_debug_string(&format!("GetQueuedCompletionStatus end."));
     });
 }
 

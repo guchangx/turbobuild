@@ -576,7 +576,7 @@ pub unsafe fn kernelbase_create_process_a(
                 );
 
                 if win::Foundation::FALSE == ret {
-                    crate::log!(error, "create input pipe failed.")
+                    crate::log!(error, "create input pipe failed. {}", win::Foundation::GetLastError());
                 }
                 else {
                     (*lp_startup_info).hStdInput = h_stdin_read;
@@ -1151,7 +1151,6 @@ pub unsafe fn nt_query_directory_file(
                 if nt_status == windows_sys::Win32::Foundation::STATUS_NO_MORE_FILES {
                 }
                 else if nt_status == windows_sys::Win32::Foundation::STATUS_NO_SUCH_FILE {
-                    crate::log!(warn, "nt_query_directory_file no such file. {} handle: {:?}", name, file_handle);
                 }
                 else if nt_status == windows_sys::Win32::Foundation::STATUS_BUFFER_OVERFLOW {
                     crate::log!(warn, "nt_query_directory_file buffer overflow occurred, consider increasing buffer size. {} handle: {:?}", name, file_handle);
@@ -1387,7 +1386,6 @@ pub unsafe fn nt_query_directory_file(
                     if !file_name.is_null() {
                         let buffer = (*file_name).Buffer;
                         let name = crate::utils::convert::lpwstr_2_string(buffer).unwrap();
-                        crate::log!(trace, "nt_query_directory_file path: {:?}", name);
     
                         args.insert("filename".to_string(), name);
                     }
@@ -1833,11 +1831,9 @@ pub unsafe fn nt_create_file(
                 */
                 
                 let mut name = crate::utils::convert::unicode_to_string(object_name).unwrap();
-                crate::log!(trace, "nt_create_file hook path: {} - {}", if rtype == crate::replace::ReplaceType::Dir { "dir" } else { "file" }, name);
                 let replace = crate::replace::nt_replace(&mut name, rtype);
                 if replace == crate::replace::ReplaceNtResult::Success {
                     //TODO elpase 10ms, need optimize. 
-                    crate::log!(trace, "nt_create_file replace hook: {}", name.clone());
 
                     let mut object_name_source_wide_char = std::ffi::OsString::from(name.clone()).encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
                     /*
@@ -1913,7 +1909,6 @@ pub unsafe fn nt_create_file(
                     return nt_status;
                 }
                 else if let crate::replace::ReplaceNtResult::VirtualIncludesDir(unmodified) = replace {
-                    crate::log!(trace, "nt_create_file includes hook replace path: {} {}", name.clone(), unmodified);
 
                     let is_exists = if crate::DEPENDENCYS.get().unwrap().keys().any(|item| { item.starts_with(&unmodified[4..]) }) {
                         true
@@ -1986,7 +1981,6 @@ pub unsafe fn nt_create_file(
                     }
                 }
                 else if let crate::replace::ReplaceNtResult::NeedObtain(unmodified) = replace {
-                    crate::log!(trace, "nt_create_file needobtain path: {} {}", name.clone(), unmodified);
                     let (tx, rx) = tokio::sync::oneshot::channel();
 
                     let mut args =  std::collections::HashMap::<String, String>::new();
@@ -2059,7 +2053,6 @@ pub unsafe fn nt_create_file(
                         crate::syscallredirect::REDIRECT_SYS_CALL_CHANNEL.tx.try_send(syscall).unwrap();
                         let expects = rx.blocking_recv().unwrap();
                         //let expects = std::collections::HashMap::<String, String>::new();
-                        crate::log!(trace, "nt_create_file redirect file handle path by sync result: {:?} elapsed: {:?}", expects, now.elapsed());
                         if let Some(expect) = expects.get("expect") {
                             
                             INCLUDES_CACHE.lock().unwrap().insert(unmodified, expect.clone());
@@ -2109,7 +2102,6 @@ pub unsafe fn nt_create_file(
                                     if !object_name.is_null() {
                                         let buffer = (*object_name).Buffer;
                                         let name = crate::utils::convert::lpwstr_2_string(buffer).unwrap();
-                                        crate::log!(error, "zw_create_file with expect failed! error_code: {:#X} expect: {} access: {}", nt_status, name, share_access);
                                     }
                                     else {
                                         crate::log!(error, "zw_create_file with expect failed! error_code: {:#X} expect: <null>", nt_status);
@@ -2194,7 +2186,6 @@ pub unsafe fn nt_create_file(
     
                         if nt_status == windows_sys::Win32::Foundation::STATUS_SUCCESS {
                             NT_HANDLE_AND_PDB_ARTIFACTS.insert(*file_handle as i32, ArtifactInfo { name: std::sync::Arc::new(unmodified.clone()), offset: 0 , end: 0});
-                            crate::log!(debug, "open pdb file overwrite for pdb file handle: {:?} path: {} unmodified: {} info: {:?}", *file_handle, name, unmodified, (*io_status_block).Information);
                         }
                         else {
                             crate::log!(error, "zw_create_file for pdb file path failed! error_code: {:#X} path: {} unmodified: {}", nt_status, name, unmodified);
@@ -2272,7 +2263,7 @@ pub unsafe fn pass_project_and_replica_to_redriect(handle: win::Foundation::HAND
         }
     }
     else {
-        crate::log!(warn, "don't pass project name and project path, use current path and don't redirect.");
+        crate::log!(warn, "solution name is empty, skip passing project properties and disable redirect.");
     }
     win::Foundation::CloseHandle(handle);
 }
@@ -2381,14 +2372,10 @@ pub unsafe fn nt_query_volume_information_file(
     length: u32,
     fsinformationclass: windows_sys::Wdk::Storage::FileSystem::FS_INFORMATION_CLASS
 ) -> windows_sys::Win32::Foundation::NTSTATUS {
-
-    //log!(trace, "nt_query_volume_info_file called");
     
     if filehandle.is_null() {
         return windows_sys::Win32::Foundation::STATUS_INVALID_HANDLE;
     }
-
-    crate::logger::output_debug_string(&format!("nt_query_volume_information_file called, handle: {:?}, class: {:?}" ,filehandle, fsinformationclass));
 
     let skip = NT_HANDLE_AND_DIR.try_with(|cell| {
         let handle_and_dir = cell.try_borrow();
@@ -2440,7 +2427,6 @@ pub unsafe fn nt_query_full_attributes_file(
     objectattributes: windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES,
     fileinformation: *mut windows_sys::Wdk::Storage::FileSystem::FILE_NETWORK_OPEN_INFORMATION,
 ) -> windows_sys::Win32::Foundation::NTSTATUS {
-    log!(trace, "nt_query_full_attributes_file called");
     return windows_sys::Win32::Foundation::STATUS_SUCCESS;
 }
 */
@@ -2467,7 +2453,7 @@ pub unsafe fn nt_close(handle: windows_sys::Win32::Foundation::HANDLE) -> window
             done: Some(tx),
         }).unwrap();
         rx.blocking_recv().unwrap();
-        log!(trace, "nt_close hook obj path: {}", artinfo.name);
+        log!(debug, "nt_close hook obj path: {}", artinfo.name);
     }
     else if let Some(artinfo) = NT_HANDLE_AND_PDB_ARTIFACTS.remove(&(handle as i32)) {
         if !NT_HANDLE_AND_PDB_ARTIFACTS.values().any(|item| item.name == artinfo.name) {
@@ -2482,7 +2468,7 @@ pub unsafe fn nt_close(handle: windows_sys::Win32::Foundation::HANDLE) -> window
                     done: Some(tx),
                 }).unwrap();
                 rx.blocking_recv().unwrap();
-                log!(trace, "nt_close hook pdb end path: {:?} context length: {}", artinfo.name, artcontext.context.len());
+                log!(debug, "nt_close hook pdb end path: {:?} context length: {}", artinfo.name, artcontext.context.len());
             }
         }
     }
@@ -2521,7 +2507,6 @@ pub unsafe fn nt_write_file(
             content: slice.to_vec(),
             done: None,
         }).unwrap();
-        log!(trace, "nt_write_file hook object write: {:?} offset: {:?} length: {:?}", artinfo.name, offset, length);
 
         if !io_status_block.is_null() {
             (*io_status_block).Anonymous.Status = crate::win::Foundation::STATUS_SUCCESS;

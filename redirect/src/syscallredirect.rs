@@ -196,7 +196,6 @@ unsafe fn redirect_syscall_2_cocrew() {
                                                 let output = String::from_utf8_lossy(&moredata);
 
                                                 let (id, command, args) = parse_mirror_command(&output);
-                                                crate::log!(debug, "receive pipe sysycall id: {} command: {}", id, command);
                                                 let option = { responders.lock().unwrap().remove(&id) };
                                                 if let Some(responder) = option {
                                                     if let Err(e) = responder.send(args) {
@@ -204,8 +203,6 @@ unsafe fn redirect_syscall_2_cocrew() {
                                                     }
                                                 }
                                                 else {
-                                                    crate::log!(warn, "no responder found for id: {} syscall: {} responders: {:?}", id, command, responders);
-                                                    crate::log!(warn, "no responder found for id: {:p} process: {} thread: {:?}", std::sync::Arc::as_ptr(&responders), std::process::id(), std::thread::current().id());
                                                 }
                                             }
                                             moredata.clear();
@@ -224,7 +221,7 @@ unsafe fn redirect_syscall_2_cocrew() {
                                             let option = { responders.lock().unwrap().remove(&id) };
                                             if let Some(responder) = option {
                                                 if let Err(e) = responder.send(args) {
-                                                    crate::log!(info, "failed to send virtual syscall: {:?}", e);
+                                                    crate::log!(error, "failed to send virtual syscall: {:?}", e);
                                                 }
                                             }
                                             else {
@@ -256,12 +253,12 @@ unsafe fn redirect_syscall_2_cocrew() {
                                             let option = { responders.lock().unwrap().remove(&id) };
                                             if let Some(responder) = option {
                                                 if let Err(e) = responder.send(args) {
-                                                    crate::log!(info, "failed to send virtual syscall: {:?}", e);
+                                                    crate::log!(error, "failed to send virtual syscall: {:?}", e);
                                                 }
                                             }
                                             else {
-                                                crate::log!(warn, "no responder found for id: {} syscall: {} responders: {:?}", id, command, responders);
-                                                crate::log!(warn, "no responder found for id: {:p} process: {} thread: {:?}", std::sync::Arc::as_ptr(&responders), std::process::id(), std::thread::current().id());
+                                                crate::log!(error, "no responder found for id: {} syscall: {} responders: {:?}", id, command, responders);
+                                                crate::log!(error, "no responder found for id: {:p} process: {} thread: {:?}", std::sync::Arc::as_ptr(&responders), std::process::id(), std::thread::current().id());
                                             }
                                         }
                                         moredata.clear();
@@ -356,7 +353,6 @@ unsafe fn redirect_syscall_2_cocrew() {
                                             }
                                         }
                                         else {
-                                            //crate::log!(warn, "send format virtual syscall to namedpipe success. {:p} process: {} thread: {:?}", std::sync::Arc::as_ptr(&responders_), std::process::id(), std::thread::current().id());
                                         }
                                     }
                                     else {
@@ -365,7 +361,6 @@ unsafe fn redirect_syscall_2_cocrew() {
                                     }
                                 }
                                 else {
-                                    //crate::log!(warn, "write virtual syscall to namedpipe success. {:p} process: {} thread: {:?}", std::sync::Arc::as_ptr(&responders_), std::process::id(), std::thread::current().id());
                                 }
                             },
                             None => {

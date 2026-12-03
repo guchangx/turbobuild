@@ -1,7 +1,7 @@
 use windows_sys::Win32 as win;
 
 pub unsafe fn init_hook() {
-    crate::log!(info, "[{:?} {:?}] init compiler hk.", crate::SOLUTIONNAME.get(), crate::PROJECTNAME.get());
+    crate::log!(info, "[{:?} {:?}] init compiler hook.", crate::SOLUTIONNAME.get(), crate::PROJECTNAME.get());
 
     //crate::functions::CREATE_FILE_A = win::Storage::FileSystem::CreateFileA as *mut std::ffi::c_void;
     //crate::detours::DetourAttach(core::ptr::addr_of_mut!(crate::functions::CREATE_FILE_A), crate::functions::create_file_a as _);
@@ -30,7 +30,7 @@ pub unsafe fn init_hook() {
     let kernelbase_create_file_w = crate::detours::DetourFindFunction(module,  func_create_file_w);
     
     if kernelbase_create_file_w as usize == 0 {
-        crate::log!(error, "can not find create_file_a in kernelbase module");
+        crate::log!(error, "can not find create_file_w in kernelbase module");
     }
     else {
         crate::functions::CREATE_FILE_W_KERNEL_BASE =  kernelbase_create_file_w;
@@ -106,7 +106,7 @@ pub unsafe fn init_hook() {
     let nt_query_directory_file = crate::detours::DetourFindFunction(module,  func_nt_query_directory_file);
 
     if nt_query_directory_file as usize == 0 {
-        crate::log!(error, "can not find nt_query_directory_file in kernelbase module");
+        crate::log!(error, "can not find nt_query_directory_file in nt module");
     }
     else {
         crate::functions::NT_QUERY_DIRECTORY_FILE = nt_query_directory_file;
@@ -118,7 +118,7 @@ pub unsafe fn init_hook() {
     let nt_query_information_file = crate::detours::DetourFindFunction(module,  func_nt_query_information_file);
     
     if nt_query_information_file as usize == 0 {
-        crate::log!(error, "can not find nt_query_information_file in kernelbase module");
+        crate::log!(error, "can not find nt_query_information_file in nt module");
     }
     else {
         crate::functions::NT_QUERY_INFORMATION_FILE = nt_query_information_file;
@@ -130,7 +130,7 @@ pub unsafe fn init_hook() {
     let nt_query_volume_information_file = crate::detours::DetourFindFunction(module,  func_nt_query_volume_information_file);
 
     if nt_query_volume_information_file as usize == 0 {
-        crate::log!(error, "can not find nt_query_volume_information_file in kernelbase module");
+        crate::log!(error, "can not find nt_query_volume_information_file in nt module");
     }
     else {
         crate::functions::NT_QUERY_VOLUME_INFORMATION_FILE = nt_query_volume_information_file;
@@ -141,7 +141,7 @@ pub unsafe fn init_hook() {
     let nt_query_full_attributes_file = crate::detours::DetourFindFunction(module,  func_nt_query_full_attributes_file);
 
     if nt_query_full_attributes_file as usize == 0 {
-        crate::log!(error, "can not find nt_query_full_attributes_file in kernelbase module");
+        crate::log!(error, "can not find nt_query_full_attributes_file in nt module");
     }
     else {
         crate::functions::NT_QUERY_FULL_ATTRIBUTES_FILE = nt_query_full_attributes_file;
@@ -153,7 +153,7 @@ pub unsafe fn init_hook() {
     let nt_close = crate::detours::DetourFindFunction(module,  func_nt_close);
 
     if nt_close as usize == 0 {
-        crate::log!(error, "can not find nt_close in kernelbase module");
+        crate::log!(error, "can not find nt_close in nt module");
     }
     else {
         crate::functions::NT_CLOSE = nt_close;
@@ -165,7 +165,7 @@ pub unsafe fn init_hook() {
     let nt_write_file = crate::detours::DetourFindFunction(module,  func_nt_write_file);
 
     if nt_write_file as usize == 0 {
-        crate::log!(error, "can not find nt_write_file in kernelbase module");
+        crate::log!(error, "can not find nt_write_file in nt module");
     }
     else {
         crate::functions::NT_WRITE_FILE = nt_write_file;
@@ -176,7 +176,7 @@ pub unsafe fn init_hook() {
     let nt_set_information_file = crate::detours::DetourFindFunction(module,  func_nt_set_information_file);
 
     if nt_set_information_file as usize == 0 {
-        crate::log!(error, "can not find nt_set_information_file in kernelbase module");
+        crate::log!(error, "can not find nt_set_information_file in nt module");
     }
     else {
         crate::functions::NT_SET_INFORMATION_FILE = nt_set_information_file;
@@ -186,7 +186,7 @@ pub unsafe fn init_hook() {
     let func_nt_read_file = crate::utils::convert::string_2_lpstr("NtReadFile".to_string());
     let nt_read_file = crate::detours::DetourFindFunction(module,  func_nt_read_file);
     if nt_read_file as usize == 0 {
-        crate::log!(error, "can not find nt_read_file in kernelbase module");
+        crate::log!(error, "can not find nt_read_file in nt module");
     }
     else {
         crate::functions::NT_READ_FILE = nt_read_file;
